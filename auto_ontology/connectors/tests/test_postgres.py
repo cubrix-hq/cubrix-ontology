@@ -23,6 +23,7 @@ from typing import Any
 
 import psycopg
 import pytest
+import sqlalchemy
 from psycopg.rows import tuple_row
 
 from auto_ontology.catalog.constants import TableTypes
@@ -390,3 +391,69 @@ def test_read_only_reads_and_does_not_leak_onto_the_pool(
     rows = pagila.execute("SELECT count(*) AS n FROM actor", read_only=True)
     assert int(rows.n.iloc[0]) > 0
     assert pagila.execute("SHOW transaction_read_only").iloc[0, 0] == "off"
+
+
+@pytest.fixture(scope="module")
+def commented() -> Iterator[PostgresDatabase]:
+    """A throwaway schema with ``COMMENT ON`` text, read through a SELECT-only login."""
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    host = os.environ.get("POSTGRES_HOST", "localhost")
+    port = os.environ.get("POSTGRES_PORT", "5432")
+    user = os.environ["POSTGRES_USER"]
+    password = os.environ["POSTGRES_PASSWORD"]
+    db = os.environ.get("POSTGRES_DB", "postgres")
+    url = f"postgresql://{user}:{password}@{host}:{port}/{db}"
+    engine = sqlalchemy.create_engine(
+        url.replace("postgresql://", "postgresql+psycopg://", 1)
+    )
+    ddl = [
+        "DROP SCHEMA IF EXISTS ao_comment_test CASCADE",
+        "CREATE SCHEMA ao_comment_test",
+        "CREATE TABLE ao_comment_test.wo (id int PRIMARY KEY, x_site text, plain text)",
+        "COMMENT ON TABLE ao_comment_test.wo IS 'Work Order'",
+        "COMMENT ON COLUMN ao_comment_test.wo.x_site IS 'Job Site'",
+        "DROP ROLE IF EXISTS ao_comment_ro",
+        "CREATE ROLE ao_comment_ro LOGIN PASSWORD 'ao_comment_ro'",
+        "GRANT USAGE ON SCHEMA ao_comment_test TO ao_comment_ro",
+        "GRANT SELECT ON ao_comment_test.wo TO ao_comment_ro",
+    ]
+    try:
+        with engine.begin() as conn:
+            for statement in ddl:
+                conn.execute(sqlalchemy.text(statement))
+    except Exception as exc:  # noqa: BLE001 — any failure means "no server"
+        pytest.skip(f"postgres not reachable: {exc}")
+    connector = create_connector(
+        f"postgresql://ao_comment_ro:ao_comment_ro@{host}:{port}/{db}"
+    )
+    yield connector
+    connector.close()
+    with engine.begin() as conn:
+        conn.execute(sqlalchemy.text("DROP SCHEMA ao_comment_test CASCADE"))
+        conn.execute(sqlalchemy.text("DROP ROLE ao_comment_ro"))
+    engine.dispose()
+
+
+def test_comments_are_reported_as_descriptions(commented: PostgresDatabase) -> None:
+    """``COMMENT ON`` text reaches the catalog as ``description``; no comment is NULL."""
+    tables = commented.get_tables()
+    wo = tables[tables.table_schema == "ao_comment_test"].set_index("table_name")
+    assert wo.loc["wo", "description"] == "Work Order"
+
+    columns = commented.get_columns()
+    cols = columns[columns.table_schema == "ao_comment_test"].set_index("column_name")
+    assert cols.loc["x_site", "description"] == "Job Site"
+    assert cols.loc["plain", "description"] is None
+
+
+def test_read_only_login_sees_primary_keys(commented: PostgresDatabase) -> None:
+    """A role holding only ``SELECT`` still gets primary keys.
+
+    ``information_schema.table_constraints`` hides them from such a role, the
+    same trap ``get_fks`` documents.
+    """
+    pks = commented.get_pks()
+    wo = pks[pks.table_schema == "ao_comment_test"]
+    assert list(wo.column_name) == ["id"]
+    assert int(wo.ordinal_position.iloc[0]) == 1

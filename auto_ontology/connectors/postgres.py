@@ -169,7 +169,12 @@ class PostgresDatabase(SQLDatabase):
                     WHEN 'v' THEN '{view_type}'
                     WHEN 'm' THEN '{materialized_view_type}'
                     ELSE '{base_table_type}'
-                END AS table_type
+                END AS table_type,
+                -- COMMENT ON TABLE text. The catalog already carries a
+                -- ``description`` per table (Databricks fills it from its own
+                -- comments); without it a documented table is described by
+                -- the model from its name alone.
+                obj_description(c.oid, 'pg_class') AS description
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -218,7 +223,10 @@ class PostgresDatabase(SQLDatabase):
                 NOT a.attnotnull                 AS is_nullable,
                 row_number() OVER (
                     PARTITION BY c.oid ORDER BY a.attnum
-                )                                AS ordinal_position
+                )                                AS ordinal_position,
+                -- COMMENT ON COLUMN text: a documented column skips the
+                -- "describe undocumented columns" model call.
+                col_description(c.oid, a.attnum) AS description
             FROM pg_attribute a
             JOIN pg_class c ON c.oid = a.attrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -269,19 +277,29 @@ class PostgresDatabase(SQLDatabase):
         """)
 
     def get_pks(self) -> pd.DataFrame:
+        """One row per primary-key column, in key order.
+
+        Read from ``pg_constraint`` for the reason ``get_fks`` gives:
+        ``information_schema.table_constraints`` hides constraints from a role
+        that only holds ``SELECT``, so a read-only login saw no primary keys.
+        """
         return self.execute("""
             SELECT
-                kcu.table_schema         AS table_schema,
-                kcu.table_name           AS table_name,
-                kcu.column_name          AS column_name,
-                kcu.ordinal_position     AS ordinal_position
-            FROM information_schema.table_constraints tc
-            JOIN information_schema.key_column_usage kcu
-              ON tc.constraint_name = kcu.constraint_name
-             AND tc.table_schema    = kcu.table_schema
-            WHERE tc.constraint_type = 'PRIMARY KEY'
-              AND tc.table_schema NOT IN ('pg_catalog', 'information_schema')
-            ORDER BY kcu.table_schema, kcu.table_name, kcu.ordinal_position
+                n.nspname          AS table_schema,
+                c.relname          AS table_name,
+                a.attname          AS column_name,
+                key.ordinal_position AS ordinal_position
+            FROM pg_constraint con
+            CROSS JOIN LATERAL unnest(con.conkey)
+                WITH ORDINALITY AS key(attnum, ordinal_position)
+            JOIN pg_class c      ON c.oid = con.conrelid
+            JOIN pg_namespace n  ON n.oid = c.relnamespace
+            JOIN pg_attribute a  ON a.attrelid = con.conrelid
+                                AND a.attnum = key.attnum
+            WHERE con.contype = 'p'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\\_%'
+            ORDER BY n.nspname, c.relname, key.ordinal_position
         """)
 
     def get_fks(self) -> pd.DataFrame:
