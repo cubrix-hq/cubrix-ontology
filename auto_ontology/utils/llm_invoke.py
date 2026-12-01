@@ -211,16 +211,17 @@ _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
 
 
-def _non_reasoning_thinking_off() -> bool:
-    """Whether the non-reasoning model is asked to skip its thinking phase.
+def _thinking_off(role: str) -> bool:
+    """Whether *role*'s model is asked to skip its thinking phase.
 
-    ``NON_REASONING_THINKING=off`` sends ``chat_template_kwargs:
-    {enable_thinking: false}`` on every non-reasoning call made through
-    ``ChatOpenAI``. Hybrid models such as Nemotron otherwise think by default
-    and can spend the whole ``max_tokens`` budget before answering, which
-    leaves structured-output calls empty. Unset keeps upstream behaviour.
+    ``<ROLE>_THINKING=off`` (``REASONING`` or ``NON_REASONING``) sends
+    ``chat_template_kwargs: {enable_thinking: false}`` on every call that role
+    makes through ``ChatOpenAI``. Hybrid models such as Nemotron otherwise
+    think by default and can spend the whole ``max_tokens`` budget before
+    answering, which leaves structured-output calls empty. Unset keeps upstream
+    behaviour.
     """
-    return os.environ.get("NON_REASONING_THINKING", "").strip().lower() == "off"
+    return os.environ.get(f"{role}_THINKING", "").strip().lower() == "off"
 
 
 def _use_openai_client(model: str) -> bool:
@@ -250,7 +251,7 @@ def _build_client(
     ``ChatOpenAI`` sends for structured output.
 
     *thinking_off* asks a hybrid-reasoning model to answer without thinking
-    (see ``_non_reasoning_thinking_off``); only ``ChatOpenAI`` sends it.
+    (see ``_thinking_off``); only ``ChatOpenAI`` sends it.
     """
     if _use_openai_client(model):
         from langchain_openai import ChatOpenAI
@@ -308,6 +309,7 @@ def get_llm_client(
         base_url=_BASE_URL,
         temperature=temperature,
         max_tokens=max_tokens,
+        thinking_off=_thinking_off("REASONING"),
     )
 
 
@@ -337,7 +339,7 @@ def get_non_reasoning_llm_client(
         base_url=_NON_REASONING_BASE_URL,
         temperature=temperature,
         max_tokens=max_tokens,
-        thinking_off=_non_reasoning_thinking_off(),
+        thinking_off=_thinking_off("NON_REASONING"),
     )
     _remember_non_reasoning(client)
     return client
