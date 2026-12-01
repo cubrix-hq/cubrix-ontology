@@ -497,3 +497,23 @@ def test_missing_reasoning_client_keeps_the_original_failure(monkeypatch: Any) -
     monkeypatch.setattr(llm_invoke, "get_llm_client", unavailable)
 
     assert llm_invoke.invoke_with_structured_output(primary, [], _Schema) is None
+
+
+def test_llm_client_openai_routes_any_model_through_chat_openai(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``LLM_CLIENT=openai`` is how a local OpenAI-compatible server is used."""
+    monkeypatch.delenv("LLM_CLIENT", raising=False)
+    assert llm_invoke._use_openai_client("openai/gpt-x") is True
+    assert llm_invoke._use_openai_client("qwen3:30b-a3b") is False
+
+    monkeypatch.setenv("LLM_CLIENT", "openai")
+    assert llm_invoke._use_openai_client("qwen3:30b-a3b") is True
+    client = llm_invoke._build_client(
+        model="qwen3:30b-a3b",
+        api_key="unused",
+        base_url="http://localhost:11434/v1",
+        temperature=0.0,
+        max_tokens=64,
+    )
+    assert type(client).__name__ == "ChatOpenAI"

@@ -211,6 +211,13 @@ _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
 
 
+def _use_openai_client(model: str) -> bool:
+    """Whether *model* is served through ``ChatOpenAI`` (see ``_build_client``)."""
+    if os.environ.get("LLM_CLIENT", "").strip().lower() == "openai":
+        return True
+    return model.startswith(("openai/", "azure/", "aws/"))
+
+
 def _build_client(
     *,
     model: str,
@@ -223,9 +230,13 @@ def _build_client(
 
     OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
     ``ChatOpenAI``, which supports structured output. Everything else uses
-    ``ChatNVIDIA``.
+    ``ChatNVIDIA``, unless ``LLM_CLIENT=openai`` is set: then every model goes
+    through ``ChatOpenAI``. That is the switch for a local OpenAI-compatible
+    server (Ollama, LM Studio, llama.cpp, vLLM), which ignores ChatNVIDIA's
+    ``guided_json`` but honours the ``response_format`` json_schema that
+    ``ChatOpenAI`` sends for structured output.
     """
-    if model.startswith(("openai/", "azure/", "aws/")):
+    if _use_openai_client(model):
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(
