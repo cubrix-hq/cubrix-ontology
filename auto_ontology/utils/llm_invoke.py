@@ -211,6 +211,19 @@ _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
 
 
+def _thinking_off(role: str) -> bool:
+    """Whether *role*'s model is asked to skip its thinking phase.
+
+    ``<ROLE>_THINKING=off`` (``REASONING`` or ``NON_REASONING``) sends
+    ``chat_template_kwargs: {enable_thinking: false}`` on every call that role
+    makes through ``ChatOpenAI``. Hybrid models such as Nemotron otherwise
+    think by default and can spend the whole ``max_tokens`` budget before
+    answering, which leaves structured-output calls empty. Unset keeps upstream
+    behaviour.
+    """
+    return os.environ.get(f"{role}_THINKING", "").strip().lower() == "off"
+
+
 def _use_openai_client(model: str) -> bool:
     """Whether *model* is served through ``ChatOpenAI`` (see ``_build_client``)."""
     if os.environ.get("LLM_CLIENT", "").strip().lower() == "openai":
@@ -225,6 +238,7 @@ def _build_client(
     base_url: str,
     temperature: float,
     max_tokens: int,
+    thinking_off: bool = False,
 ) -> BaseChatModel:
     """Build a chat client for the given model/endpoint.
 
@@ -235,6 +249,9 @@ def _build_client(
     server (Ollama, LM Studio, llama.cpp, vLLM), which ignores ChatNVIDIA's
     ``guided_json`` but honours the ``response_format`` json_schema that
     ``ChatOpenAI`` sends for structured output.
+
+    *thinking_off* asks a hybrid-reasoning model to answer without thinking
+    (see ``_thinking_off``); only ``ChatOpenAI`` sends it.
     """
     if _use_openai_client(model):
         from langchain_openai import ChatOpenAI
@@ -250,6 +267,11 @@ def _build_client(
             max_tokens=max_tokens,
             timeout=LLM_INVOKE_TIMEOUT_S,
             max_retries=0,
+            extra_body=(
+                {"chat_template_kwargs": {"enable_thinking": False}}
+                if thinking_off
+                else None
+            ),
         )
 
     from langchain_nvidia_ai_endpoints import ChatNVIDIA
@@ -287,6 +309,7 @@ def get_llm_client(
         base_url=_BASE_URL,
         temperature=temperature,
         max_tokens=max_tokens,
+        thinking_off=_thinking_off("REASONING"),
     )
 
 
@@ -316,6 +339,7 @@ def get_non_reasoning_llm_client(
         base_url=_NON_REASONING_BASE_URL,
         temperature=temperature,
         max_tokens=max_tokens,
+        thinking_off=_thinking_off("NON_REASONING"),
     )
     _remember_non_reasoning(client)
     return client

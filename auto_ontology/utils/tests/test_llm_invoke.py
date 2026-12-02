@@ -517,3 +517,44 @@ def test_llm_client_openai_routes_any_model_through_chat_openai(
         max_tokens=64,
     )
     assert type(client).__name__ == "ChatOpenAI"
+
+
+def test_thinking_off_sends_chat_template_kwargs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``<ROLE>_THINKING=off`` stops a hybrid model thinking for that role."""
+    monkeypatch.setenv("LLM_CLIENT", "openai")
+    monkeypatch.delenv("NON_REASONING_THINKING", raising=False)
+    monkeypatch.delenv("REASONING_THINKING", raising=False)
+    assert llm_invoke._thinking_off("NON_REASONING") is False
+    default = llm_invoke._build_client(
+        model="nvidia/nemotron",
+        api_key="unused",
+        base_url="https://integrate.api.nvidia.com/v1",
+        temperature=0.0,
+        max_tokens=64,
+    )
+    assert not default.extra_body
+
+    monkeypatch.setenv("NON_REASONING_THINKING", "off")
+    assert llm_invoke._thinking_off("NON_REASONING") is True
+    assert llm_invoke._thinking_off("REASONING") is False
+    client = llm_invoke._build_client(
+        model="nvidia/nemotron",
+        api_key="unused",
+        base_url="https://integrate.api.nvidia.com/v1",
+        temperature=0.0,
+        max_tokens=64,
+        thinking_off=llm_invoke._thinking_off("NON_REASONING"),
+    )
+    assert client.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def test_reasoning_thinking_off_reaches_the_reasoning_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_CLIENT", "openai")
+    monkeypatch.setenv("REASONING_THINKING", "off")
+    monkeypatch.setattr(llm_invoke, "_API_KEY", "unused")
+    client = llm_invoke.get_llm_client()
+    assert client.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
